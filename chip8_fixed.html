@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Playable CHIP-8 Emulator (Fixed)</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #2d2d2d;
+            color: #f0f0f0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding-top: 20px;
+        }
+        canvas {
+            background-color: #000;
+            border: 2px solid #569cd6;
+            image-rendering: pixelated;
+            image-rendering: crisp-edges;
+            width: 640px;
+            height: 320px;
+        }
+        .controls {
+            margin-top: 20px;
+            background-color: #252526;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 1em;
+            cursor: pointer;
+            margin: 5px;
+        }
+        #key-map {
+            margin-top: 15px;
+            font-family: 'Courier New', Courier, monospace;
+            background: #1e1e1e;
+            padding: 10px;
+            border-radius: 5px;
+            white-space: pre;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>CHIP-8 Emulator</h1>
+    <canvas id="screen" width="64" height="32"></canvas>
+    <div class="controls">
+        <button onclick="loadTestRom()">1. Load Test ROM</button>
+        <label for="rom-loader">2. Or, Upload Your Own ROM:</label>
+        <input type="file" id="rom-loader">
+        <div id="key-map">
+Keyboard        CHIP-8 Keypad
+| 1 2 3 4 |     | 1 2 3 C |
+| Q W E R | --> | 4 5 6 D |
+| A S D F |     | 7 8 9 E |
+| Z X C V |     | A 0 B F |
+        </div>
+    </div>
+
+<script>
+class Chip8 {
+    constructor(ctx) {
+        this.ctx = ctx;
+        this.reset();
+        this.loadFontset();
+    }
+    reset() {
+        this.memory = new Uint8Array(4096);
+        this.V = new Uint8Array(16);
+        this.I = 0;
+        this.pc = 0x200;
+        this.stack = new Uint16Array(16);
+        this.sp = 0;
+        this.gfx = new Uint8Array(64 * 32);
+        this.key = new Uint8Array(16);
+        this.delay_timer = 0;
+        this.sound_timer = 0;
+        this.drawFlag = false;
+    }
+    loadFontset() {
+        const fontset = [0xF0,0x90,0x90,0x90,0xF0,0x20,0x60,0x20,0x20,0x70,0xF0,0x10,0xF0,0x80,0xF0,0xF0,0x10,0xF0,0x10,0xF0,0x90,0x90,0xF0,0x10,0x10,0xF0,0x80,0xF0,0x10,0xF0,0xF0,0x80,0xF0,0x90,0xF0,0xF0,0x10,0x20,0x40,0x40,0xF0,0x90,0xF0,0x90,0xF0,0xF0,0x90,0xF0,0x10,0xF0,0xF0,0x90,0xF0,0x90,0x90,0xE0,0x90,0xE0,0x90,0xE0,0xF0,0x80,0x80,0x80,0xF0,0xE0,0x90,0x90,0x90,0xE0,0xF0,0x80,0xF0,0x80,0xF0,0xF0,0x80,0xF0,0x80,0x80];
+        for (let i = 0; i < fontset.length; i++) this.memory[i] = fontset[i];
+    }
+    loadRom(romBuffer) {
+        this.reset();
+        this.loadFontset();
+        for (let i = 0; i < romBuffer.length; i++) this.memory[0x200 + i] = romBuffer[i];
+    }
+    draw() {
+        if (!this.drawFlag) return;
+        this.ctx.clearRect(0, 0, 64, 32);
+        this.ctx.fillStyle = "#FFFFFF";
+        for (let i = 0; i < this.gfx.length; i++) {
+            if (this.gfx[i]) {
+                const x = i % 64;
+                const y = Math.floor(i / 64);
+                this.ctx.fillRect(x, y, 1, 1);
+            }
+        }
+        this.drawFlag = false;
+    }
+    emulateCycle() {
+        const opcode = (this.memory[this.pc] << 8) | this.memory[this.pc + 1];
+        const x = (opcode & 0x0F00) >> 8;
+        const y = (opcode & 0x00F0) >> 4;
+        
+        this.pc += 2;
+
+        switch (opcode & 0xF000) {
+            case 0x0000:
+                switch (opcode & 0x00FF) {
+                    case 0x00E0: this.gfx.fill(0); this.drawFlag = true; break;
+                    case 0x00EE: this.pc = this.stack[--this.sp]; break;
+                }
+                break;
+            case 0x1000: this.pc = opcode & 0x0FFF; break;
+            case 0x2000: this.stack[this.sp++] = this.pc; this.pc = opcode & 0x0FFF; break;
+            case 0x3000: if (this.V[x] === (opcode & 0x00FF)) this.pc += 2; break;
+            case 0x4000: if (this.V[x] !== (opcode & 0x00FF)) this.pc += 2; break;
+            case 0x6000: this.V[x] = opcode & 0x00FF; break;
+            case 0x7000: this.V[x] += opcode & 0x00FF; break;
+            case 0x8000:
+                switch (opcode & 0x000F) {
+                    case 0x0: this.V[x] = this.V[y]; break;
+                    case 0x2: this.V[x] &= this.V[y]; break;
+                    case 0x4:
+                        this.V[0xF] = (this.V[x] + this.V[y] > 255) ? 1 : 0;
+                        this.V[x] += this.V[y];
+                        break;
+                }
+                break;
+            case 0xA000: this.I = opcode & 0x0FFF; break;
+            case 0xC000: this.V[x] = Math.floor(Math.random() * 256) & (opcode & 0x00FF); break;
+            
+            // --- THIS IS THE CORRECTED DRAWING CODE ---
+            case 0xD000: { // DRW Vx, Vy, nibble
+                this.V[0xF] = 0;
+                const height = opcode & 0x000F;
+                const xCoord = this.V[x];
+                const yCoord = this.V[y];
+                for (let yLine = 0; yLine < height; yLine++) {
+                    const pixel = this.memory[this.I + yLine];
+                    for (let xLine = 0; xLine < 8; xLine++) {
+                        if ((pixel & (0x80 >> xLine)) !== 0) {
+                            // Correctly wrap X and Y coordinates
+                            const finalX = (xCoord + xLine) % 64;
+                            const finalY = (yCoord + yLine) % 32;
+                            const index = finalX + (finalY * 64);
+                            if (this.gfx[index] === 1) {
+                                this.V[0xF] = 1;
+                            }
+                            this.gfx[index] ^= 1;
+                        }
+                    }
+                }
+                this.drawFlag = true;
+                break;
+            }
+            // --- END OF CORRECTED CODE ---
+            
+            case 0xF000:
+                switch(opcode & 0x00FF){
+                    case 0x07: this.V[x] = this.delay_timer; break;
+                    case 0x15: this.delay_timer = this.V[x]; break;
+                    case 0x18: this.sound_timer = this.V[x]; break;
+                    case 0x1E: this.I += this.V[x]; break;
+                    case 0x29: this.I = this.V[x] * 5; break;
+                    case 0x33:
+                        this.memory[this.I] = Math.floor(this.V[x] / 100);
+                        this.memory[this.I + 1] = Math.floor((this.V[x] % 100) / 10);
+                        this.memory[this.I + 2] = this.V[x] % 10;
+                        break;
+                    case 0x65:
+                        for (let i = 0; i <= x; i++) this.V[i] = this.memory[this.I + i];
+                        break;
+                }
+                break;
+        }
+        if (this.delay_timer > 0) this.delay_timer--;
+        if (this.sound_timer > 0) this.sound_timer--;
+    }
+}
+
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const romLoader = document.getElementById('rom-loader');
+const chip8 = new Chip8(ctx);
+let animationFrameId;
+
+function gameLoop() {
+    for (let i = 0; i < 10; i++) chip8.emulateCycle();
+    chip8.draw();
+    animationFrameId = requestAnimationFrame(gameLoop);
+}
+
+romLoader.addEventListener('change', (e) => {
+    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    const file = e.target.files[0];
+    const reader = new FileReader();
+    reader.onload = () => {
+        const romBuffer = new Uint8Array(reader.result);
+        chip8.loadRom(romBuffer);
+        gameLoop();
+    };
+    reader.readAsArrayBuffer(file);
+});
+
+function loadTestRom() {
+    if (animationFrameId) cancelAnimationFrame(animationFrameId);
+    const testRom = new Uint8Array([0x00, 0xE0, 0xA2, 0x1E, 0x60, 0x0C, 0x61, 0x08, 0xD0, 0x15, 0x70, 0x04, 0x30, 0x40, 0x12, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0x3C, 0x00, 0x3C, 0x00, 0x3C, 0x00, 0x3C, 0x00, 0xFF, 0x00, 0xFF]);
+    chip8.loadRom(testRom);
+    gameLoop();
+}
+</script>
+</body>
+</html>
